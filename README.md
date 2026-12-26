@@ -94,7 +94,7 @@ By default it creates a random `_libdns-smoke-*` TXT record, confirms it can rea
 
 Useful flags:
 
-- `-auth auto|config_file|environment|api_key`
+- `-auth auto|config_file|environment|api_key|instance_principal`
 - `-zone` zone name or OCI zone OCID
 - `-view-id` for private zones accessed by name
 - `-scope GLOBAL|PRIVATE`
@@ -122,6 +122,10 @@ SemVer tags, changelog updates, and GitHub Releases.
 
 ## Notes
 
+- `AppendRecords` returns one record for each input record. OCI treats adding a record that already exists as a success, so that record is returned as well.
+- TXT values are plain text, as libdns requires. Don't add quotes or escapes: the provider adds them, and splits values longer than 255 bytes.
+- `Region` can be combined with any auth mode, and overrides the region from the config file or environment.
+- Oracle's list of supported record types for public zones doesn't include `HTTPS` or `SVCB`.
 - In `Auth: "auto"` mode, explicit API-key fields take precedence over config-file auth. If you want to
   force use of `~/.oci/config`, set `Auth: "config_file"`.
 - For private zones accessed by name, OCI requires `ViewID`.
