@@ -259,6 +259,17 @@ func TestGetRecordsKeepsRawDataOfMalformedTXT(t *testing.T) {
 	}
 }
 
+func TestToLibdnsRecordKeepsDataItCannotParse(t *testing.T) {
+	record, err := toLibdnsRecord(testOCIRecord("host.example.com", "SRV", "10 5 443 target.example.net.", 300), "example.com.")
+	if err != nil {
+		t.Fatalf("toLibdnsRecord() error = %v", err)
+	}
+	got := record.RR()
+	if got.Name != "host" || got.TTL != 300*time.Second || got.Type != "SRV" || got.Data != "10 5 443 target.example.net." {
+		t.Fatalf("toLibdnsRecord() = %+v, want the original name, TTL, type and data", got)
+	}
+}
+
 func TestEnvironmentConfigurationProviderUsesOracleCLIVariables(t *testing.T) {
 	t.Setenv(envCLITenancy, "ocid1.tenancy.oc1..example")
 	t.Setenv(envCLIUser, "ocid1.user.oc1..example")

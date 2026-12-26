@@ -816,7 +816,11 @@ func toLibdnsRecord(record ocidns.Record, zone string) (libdns.Record, error) {
 		rr.Data = *record.Rdata
 	}
 
-	parsed, _ := rr.Parse()
+	parsed, err := rr.Parse()
+	if err != nil {
+		// Keep the original data. The value returned with an error is blank.
+		return rr, nil
+	}
 	providerData := providerDataFromOCIRecord(record)
 
 	switch value := parsed.(type) {
