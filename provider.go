@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/libdns/oraclecloud/internal/txtrdata"
 	"github.com/libdns/libdns"
+	"github.com/libdns/oraclecloud/internal/txtrdata"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	ociauth "github.com/oracle/oci-go-sdk/v65/common/auth"
 	ocidns "github.com/oracle/oci-go-sdk/v65/dns"
@@ -45,29 +45,29 @@ type Provider struct {
 	Auth string `json:"auth,omitempty"`
 
 	// ConfigFile is the path to the OCI config file, usually ~/.oci/config.
-	ConfigFile    string `json:"config_file,omitempty"`
+	ConfigFile string `json:"config_file,omitempty"`
 	// ConfigProfile is the profile name within ConfigFile to use.
 	ConfigProfile string `json:"config_profile,omitempty"`
 
 	// PrivateKey is the PEM-encoded API signing key content.
-	PrivateKey           string `json:"private_key,omitempty"`
+	PrivateKey string `json:"private_key,omitempty"`
 	// PrivateKeyPath is the path to the PEM-encoded API signing key file.
-	PrivateKeyPath       string `json:"private_key_path,omitempty"`
+	PrivateKeyPath string `json:"private_key_path,omitempty"`
 	// PrivateKeyPassphrase is the passphrase for the API signing key, if any.
 	PrivateKeyPassphrase string `json:"private_key_passphrase,omitempty"`
 	// TenancyOCID is the OCID of the tenancy that owns the credentials.
-	TenancyOCID          string `json:"tenancy_ocid,omitempty"`
+	TenancyOCID string `json:"tenancy_ocid,omitempty"`
 	// UserOCID is the OCID of the OCI user for API key authentication.
-	UserOCID             string `json:"user_ocid,omitempty"`
+	UserOCID string `json:"user_ocid,omitempty"`
 	// Fingerprint is the fingerprint of the registered OCI API signing key.
-	Fingerprint          string `json:"fingerprint,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Region is the OCI region used for DNS API requests.
-	Region               string `json:"region,omitempty"`
+	Region string `json:"region,omitempty"`
 
 	// Scope selects the DNS zone scope: GLOBAL or PRIVATE.
-	Scope         string `json:"scope,omitempty"`
+	Scope string `json:"scope,omitempty"`
 	// ViewID identifies the private DNS view when operating on private zones by name.
-	ViewID        string `json:"view_id,omitempty"`
+	ViewID string `json:"view_id,omitempty"`
 	// CompartmentID identifies the compartment to search when listing zones.
 	CompartmentID string `json:"compartment_id,omitempty"`
 

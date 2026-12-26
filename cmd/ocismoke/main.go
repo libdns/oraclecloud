@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/libdns/libdns"
 	oraclecloud "github.com/libdns/oraclecloud"
 	"github.com/libdns/oraclecloud/internal/txtrdata"
-	"github.com/libdns/libdns"
 )
 
 func main() {
