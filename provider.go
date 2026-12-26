@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -796,7 +795,8 @@ func toLibdnsRecord(record ocidns.Record, zone string) (libdns.Record, error) {
 	if recordType == "TXT" {
 		text, err := txtrdata.Parse(valueOrEmpty(record.Rdata))
 		if err != nil {
-			return nil, err
+			// One malformed record must not make the whole zone unusable.
+			text = valueOrEmpty(record.Rdata)
 		}
 		txt := libdns.TXT{
 			Name: libdns.RelativeName(*record.Domain, zone),
@@ -1043,12 +1043,9 @@ func recordRData(record libdns.Record) (string, error) {
 		return "", fmt.Errorf("record data is required for %q %s", rr.Name, rr.Type)
 	}
 
+	// libdns passes TXT data as a plain value, without quotes or escapes.
 	if strings.EqualFold(rr.Type, "TXT") {
-		text := rr.Data
-		if normalized, err := txtrdata.Parse(rr.Data); err == nil {
-			text = normalized
-		}
-		return strconv.Quote(text), nil
+		return txtrdata.Format(rr.Data), nil
 	}
 
 	return rr.Data, nil

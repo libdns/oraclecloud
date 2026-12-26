@@ -3,6 +3,7 @@ package oraclecloud
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,6 +216,49 @@ func TestToLibdnsRecordParsesTXTRData(t *testing.T) {
 	}
 }
 
+func TestRecordToDetailsTreatsTXTDataAsPlainText(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	tests := []struct {
+		name, text, want string
+	}{
+		{"quotes", `"quoted"`, `"\"quoted\""`},
+		{"control byte", "del: \x7f", `"del: \127"`},
+		{"longer than one string", long, `"` + long[:255] + `" "` + long[255:] + `"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			details, err := recordToDetails(libdns.TXT{Name: "@", TTL: time.Minute, Text: tt.text}, "example.com.")
+			if err != nil {
+				t.Fatalf("recordToDetails() error = %v", err)
+			}
+			if got := value(details.Rdata); got != tt.want {
+				t.Fatalf("recordToDetails() Rdata = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetRecordsKeepsRawDataOfMalformedTXT(t *testing.T) {
+	provider := &Provider{client: newFakeDNSClient(
+		testOCIRecord("bad.example.com", "TXT", `"unterminated`, 300),
+		testOCIRecord("dmarc.example.com", "TXT", `"v=DMARC1\; p=none"`, 300),
+	)}
+
+	records, err := provider.GetRecords(context.Background(), "example.com.")
+	if err != nil {
+		t.Fatalf("GetRecords() error = %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("GetRecords() len = %d, want 2", len(records))
+	}
+	if got := records[0].RR().Data; got != `"unterminated` {
+		t.Errorf("malformed TXT data = %q, want the raw RDATA", got)
+	}
+	if got := records[1].RR().Data; got != "v=DMARC1; p=none" {
+		t.Errorf("TXT data = %q, want %q", got, "v=DMARC1; p=none")
+	}
+}
+
 func TestEnvironmentConfigurationProviderUsesOracleCLIVariables(t *testing.T) {
 	t.Setenv(envCLITenancy, "ocid1.tenancy.oc1..example")
 	t.Setenv(envCLIUser, "ocid1.user.oc1..example")
@@ -257,6 +301,14 @@ type fakeDNSClient struct {
 	zones       map[string]string
 	records     map[string][]ocidns.Record
 	listedZones []ocidns.ZoneSummary
+}
+
+// newFakeDNSClient returns a client for example.com that holds the given records.
+func newFakeDNSClient(records ...ocidns.Record) *fakeDNSClient {
+	return &fakeDNSClient{
+		zones:   map[string]string{"example.com": "example.com"},
+		records: map[string][]ocidns.Record{"example.com": records},
+	}
 }
 
 func (f *fakeDNSClient) GetZone(_ context.Context, req ocidns.GetZoneRequest) (ocidns.GetZoneResponse, error) {
