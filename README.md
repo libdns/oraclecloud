@@ -125,7 +125,8 @@ SemVer tags, changelog updates, and GitHub Releases.
 - `AppendRecords` returns one record for each input record. OCI treats adding a record that already exists as a success, so that record is returned as well.
 - TXT values are plain text, as libdns requires. Don't add quotes or escapes: the provider adds them, and splits values longer than 255 bytes.
 - `Region` can be combined with any auth mode, and overrides the region from the config file or environment.
-- Oracle's list of supported record types for public zones doesn't include `HTTPS` or `SVCB`.
+- OCI keeps one TTL for all records with the same name and type. Adding a record with a different TTL changes the TTL of the others, so a later `DeleteRecords` call that gives their old TTL won't match them. Leave the TTL at 0 to match any TTL.
+- OCI rejects `HTTPS` records, so Caddy can't publish Encrypted ClientHello keys through this provider.
 - In `Auth: "auto"` mode, explicit API-key fields take precedence over config-file auth. If you want to
   force use of `~/.oci/config`, set `Auth: "config_file"`.
 - For private zones accessed by name, OCI requires `ViewID`.

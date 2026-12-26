@@ -282,6 +282,23 @@ func TestDeleteRecordsRemovesStoredRecords(t *testing.T) {
 	}
 }
 
+// OCI keeps one TTL per name and type, so another client can change the TTL of
+// a record. A criterion without a TTL must still match it.
+func TestDeleteRecordsWithoutTTLMatchesChangedTTL(t *testing.T) {
+	client := newFakeDNSClient(testOCIRecord("_acme-challenge.example.com", "TXT", `"token"`, 60))
+	provider := &Provider{client: client}
+
+	deleted, err := provider.DeleteRecords(context.Background(), "example.com.", []libdns.Record{
+		libdns.TXT{Name: "_acme-challenge", Text: "token"},
+	})
+	if err != nil {
+		t.Fatalf("DeleteRecords() error = %v", err)
+	}
+	if len(deleted) != 1 || len(client.records["example.com"]) != 0 {
+		t.Fatalf("deleted %d, left %d; want 1 and 0", len(deleted), len(client.records["example.com"]))
+	}
+}
+
 func TestListZones(t *testing.T) {
 	provider := &Provider{
 		CompartmentID: "ocid1.compartment.oc1..example",
