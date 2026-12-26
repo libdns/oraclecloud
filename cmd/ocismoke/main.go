@@ -60,12 +60,12 @@ func run() error {
 
 	// The provider reads the OCI_CLI_* variables itself. Pass the key on only when
 	// the other API key fields came from flags, so that the two can be combined.
-	var privateKey, privateKeyPassphrase string
-	if *tenancyOCID != "" || *userOCID != "" || *fingerprint != "" {
-		privateKeyPassphrase = strings.TrimSpace(os.Getenv("OCI_CLI_PASSPHRASE"))
-		if *privateKeyPath == "" {
-			privateKey = strings.TrimSpace(os.Getenv("OCI_CLI_KEY_CONTENT"))
-		}
+	// The passphrase is always passed on, because the provider doesn't apply
+	// OCI_CLI_PASSPHRASE to a key named in a config file.
+	privateKeyPassphrase := strings.TrimSpace(os.Getenv("OCI_CLI_PASSPHRASE"))
+	var privateKey string
+	if *privateKeyPath == "" && (*tenancyOCID != "" || *userOCID != "" || *fingerprint != "") {
+		privateKey = strings.TrimSpace(os.Getenv("OCI_CLI_KEY_CONTENT"))
 	}
 	provider := &oraclecloud.Provider{
 		Auth:                 strings.TrimSpace(*auth),
