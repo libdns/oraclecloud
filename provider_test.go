@@ -2,8 +2,11 @@ package oraclecloud
 
 import (
 	"context"
+	"errors"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,38 +55,128 @@ func TestGetRecordsConvertsOCIRecords(t *testing.T) {
 	}
 }
 
-func TestAppendRecordsAddsOnlyNewRecords(t *testing.T) {
-	client := &fakeDNSClient{
-		zones: map[string]string{
-			"example.com": "example.com",
-		},
-		records: map[string][]ocidns.Record{
-			"example.com": {
-				testOCIRecord("example.com", "A", "192.0.2.1", 300),
-			},
-		},
-	}
-
+func TestAppendRecordsReturnsOneRecordPerInput(t *testing.T) {
+	client := newFakeDNSClient(testOCIRecord("example.com", "A", "192.0.2.1", 300))
 	provider := &Provider{client: client}
-	input := []libdns.Record{
-		libdns.Address{Name: "@", TTL: 300 * time.Second, IP: mustAddr(t, "192.0.2.1")},
-		libdns.Address{Name: "@", TTL: 300 * time.Second, IP: mustAddr(t, "192.0.2.2")},
-	}
 
-	added, err := provider.AppendRecords(context.Background(), "example.com", input)
+	added, err := provider.AppendRecords(context.Background(), "example.com", []libdns.Record{
+		libdns.Address{Name: "@", TTL: 300 * time.Second, IP: mustAddr(t, "192.0.2.2")},
+		libdns.Address{Name: "@", TTL: 300 * time.Second, IP: mustAddr(t, "192.0.2.1")}, // already exists
+	})
 	if err != nil {
 		t.Fatalf("AppendRecords() error = %v", err)
+	}
+	if len(added) != 2 {
+		t.Fatalf("AppendRecords() len = %d, want 2", len(added))
+	}
+	for i, want := range []string{"192.0.2.2", "192.0.2.1"} {
+		if got := added[i].(libdns.Address).IP.String(); got != want {
+			t.Errorf("added[%d] IP = %s, want %s", i, got, want)
+		}
+	}
+	if got := len(client.records["example.com"]); got != 2 {
+		t.Fatalf("client record count = %d, want 2", got)
+	}
+}
+
+// Validating example.com and *.example.com together adds two TXT records with
+// the same name. CertMagic requires exactly one record from each call.
+func TestAppendRecordsConcurrentCallsReturnOnlyTheirOwnRecord(t *testing.T) {
+	values := []string{"token-apex", "token-wildcard"}
+	client := newFakeDNSClient()
+	var patched sync.WaitGroup
+	patched.Add(len(values))
+	client.afterPatch = func() {
+		patched.Done()
+		patched.Wait() // both records are in the zone before either call goes on
+	}
+	provider := &Provider{client: client}
+
+	var calls sync.WaitGroup
+	for _, value := range values {
+		calls.Go(func() {
+			added, err := provider.AppendRecords(context.Background(), "example.com.", []libdns.Record{
+				libdns.RR{Name: "_acme-challenge", Type: "TXT", Data: value},
+			})
+			if err != nil {
+				t.Errorf("AppendRecords(%s) error = %v", value, err)
+				return
+			}
+			if len(added) != 1 || added[0].RR().Data != value {
+				t.Errorf("AppendRecords(%s) = %v, want only its own record", value, added)
+			}
+		})
+	}
+	calls.Wait()
+}
+
+func TestAppendRecordsMatchesNormalisedData(t *testing.T) {
+	client := newFakeDNSClient()
+	client.normalise = func(record *ocidns.Record) {
+		switch value(record.Rtype) {
+		case "AAAA":
+			record.Rdata = common.String("2001:db8::1")
+		case "CNAME":
+			record.Rdata = common.String("target.example.net.")
+		}
+		record.Ttl = common.Int(30)
+	}
+	provider := &Provider{client: client}
+
+	added, err := provider.AppendRecords(context.Background(), "example.com.", []libdns.Record{
+		libdns.RR{Name: "v6", Type: "AAAA", Data: "2001:0db8:0:0:0:0:0:1"},
+		libdns.CNAME{Name: "alias", Target: "Target.example.net"},
+	})
+	if err != nil {
+		t.Fatalf("AppendRecords() error = %v", err)
+	}
+	if len(added) != 2 {
+		t.Fatalf("AppendRecords() len = %d, want 2", len(added))
+	}
+	for i, record := range added {
+		if got := record.RR().TTL; got != 30*time.Second {
+			t.Errorf("added[%d] TTL = %s, want the stored TTL of 30s", i, got)
+		}
+	}
+}
+
+func TestAppendRecordsSucceedsWhenReadBackFails(t *testing.T) {
+	client := newFakeDNSClient()
+	client.getRecordsErr = errors.New("read failed")
+	provider := &Provider{client: client}
+
+	added, err := provider.AppendRecords(context.Background(), "example.com.", []libdns.Record{
+		libdns.RR{Name: "_acme-challenge", Type: "TXT", Data: "token"},
+	})
+	if err != nil {
+		t.Fatalf("AppendRecords() error = %v, but the record was written", err)
 	}
 	if len(added) != 1 {
 		t.Fatalf("AppendRecords() len = %d, want 1", len(added))
 	}
-
-	record := added[0].(libdns.Address)
-	if record.IP.String() != "192.0.2.2" {
-		t.Fatalf("added record IP = %s, want 192.0.2.2", record.IP)
+	if txt, ok := added[0].(libdns.TXT); !ok || txt.Text != "token" {
+		t.Fatalf("AppendRecords() = %#v, want the requested TXT record", added[0])
 	}
-	if got := len(client.records["example.com"]); got != 2 {
-		t.Fatalf("client record count = %d, want 2", got)
+}
+
+func TestAppendAndDeleteReadOnlyTheNamesTheyNeed(t *testing.T) {
+	client := newFakeDNSClient(testOCIRecord("other.example.com", "TXT", `"unrelated"`, 300))
+	provider := &Provider{client: client}
+	record := []libdns.Record{libdns.TXT{Name: "_acme-challenge", Text: "token"}}
+
+	if _, err := provider.AppendRecords(context.Background(), "example.com.", record); err != nil {
+		t.Fatalf("AppendRecords() error = %v", err)
+	}
+	if _, err := provider.DeleteRecords(context.Background(), "example.com.", record); err != nil {
+		t.Fatalf("DeleteRecords() error = %v", err)
+	}
+	if len(client.reads) != 2 {
+		t.Fatalf("read count = %d, want 2", len(client.reads))
+	}
+	for _, read := range client.reads {
+		if value(read.Domain) != "_acme-challenge.example.com" || value(read.Rtype) != "TXT" {
+			t.Errorf("read domain %q, type %q", value(read.Domain), value(read.Rtype))
+		}
 	}
 }
 
@@ -143,6 +236,44 @@ func TestDeleteRecordsSupportsWildcardDeleteSemantics(t *testing.T) {
 	}
 	if got := len(client.records["example.com"]); got != 1 {
 		t.Fatalf("client record count = %d, want 1", got)
+	}
+}
+
+func TestDeleteRecordsRemovesStoredRecords(t *testing.T) {
+	tests := []struct {
+		name     string
+		criteria []libdns.Record
+		want     []string
+		left     int
+	}{
+		{"one value", []libdns.Record{libdns.TXT{Name: "x", Text: "one two"}}, []string{"one two"}, 2},
+		{"different TTL", []libdns.Record{libdns.TXT{Name: "x", TTL: time.Hour, Text: "one two"}}, nil, 3},
+		{"any type", []libdns.Record{libdns.RR{Name: "x"}}, []string{"one two", "three", "192.0.2.1"}, 0},
+		{"overlapping criteria", []libdns.Record{libdns.RR{Name: "x", Type: "TXT"}, libdns.TXT{Name: "X", Text: "three"}}, []string{"one two", "three"}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newFakeDNSClient(
+				testOCIRecord("x.example.com", "TXT", `"one " "two"`, 300), // stored as two strings
+				testOCIRecord("x.example.com", "TXT", `"three"`, 300),
+				testOCIRecord("x.example.com", "A", "192.0.2.1", 300),
+			)
+			provider := &Provider{client: client}
+			deleted, err := provider.DeleteRecords(context.Background(), "example.com.", tt.criteria)
+			if err != nil {
+				t.Fatalf("DeleteRecords() error = %v", err)
+			}
+			var got []string
+			for _, record := range deleted {
+				got = append(got, record.RR().Data)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("DeleteRecords() = %q, want %q", got, tt.want)
+			}
+			if left := len(client.records["example.com"]); left != tt.left {
+				t.Errorf("records left = %d, want %d", left, tt.left)
+			}
+		})
 	}
 }
 
@@ -309,9 +440,15 @@ func TestEnvironmentConfigurationProviderUsesOracleCLIVariables(t *testing.T) {
 }
 
 type fakeDNSClient struct {
+	mu          sync.Mutex
 	zones       map[string]string
 	records     map[string][]ocidns.Record
 	listedZones []ocidns.ZoneSummary
+	reads       []ocidns.GetZoneRecordsRequest
+
+	normalise     func(*ocidns.Record) // changes each record as it is stored
+	afterPatch    func()               // runs after each patch is applied
+	getRecordsErr error
 }
 
 // newFakeDNSClient returns a client for example.com that holds the given records.
@@ -334,14 +471,39 @@ func (f *fakeDNSClient) GetZone(_ context.Context, req ocidns.GetZoneRequest) (o
 }
 
 func (f *fakeDNSClient) GetZoneRecords(_ context.Context, req ocidns.GetZoneRecordsRequest) (ocidns.GetZoneRecordsResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.reads = append(f.reads, req)
+	if f.getRecordsErr != nil {
+		return ocidns.GetZoneRecordsResponse{}, f.getRecordsErr
+	}
+	var items []ocidns.Record
+	for _, record := range f.records[*req.ZoneNameOrId] {
+		if (req.Domain == nil || strings.EqualFold(value(record.Domain), *req.Domain)) &&
+			(req.Rtype == nil || strings.EqualFold(value(record.Rtype), *req.Rtype)) {
+			items = append(items, record)
+		}
+	}
 	return ocidns.GetZoneRecordsResponse{
-		RecordCollection: ocidns.RecordCollection{
-			Items: cloneOCIRecords(f.records[*req.ZoneNameOrId]),
-		},
+		RecordCollection: ocidns.RecordCollection{Items: cloneOCIRecords(items)},
 	}, nil
 }
 
 func (f *fakeDNSClient) PatchZoneRecords(_ context.Context, req ocidns.PatchZoneRecordsRequest) (ocidns.PatchZoneRecordsResponse, error) {
+	records := f.applyPatch(req)
+	if f.afterPatch != nil {
+		f.afterPatch()
+	}
+	return ocidns.PatchZoneRecordsResponse{
+		RecordCollection: ocidns.RecordCollection{Items: records},
+	}, nil
+}
+
+func (f *fakeDNSClient) applyPatch(req ocidns.PatchZoneRecordsRequest) []ocidns.Record {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	zone := *req.ZoneNameOrId
 	records := cloneOCIRecords(f.records[zone])
 
@@ -353,6 +515,9 @@ func (f *fakeDNSClient) PatchZoneRecords(_ context.Context, req ocidns.PatchZone
 				Rdata:  op.Rdata,
 				Rtype:  op.Rtype,
 				Ttl:    op.Ttl,
+			}
+			if f.normalise != nil {
+				f.normalise(&candidate)
 			}
 			if !containsOCIRecord(records, candidate) {
 				records = append(records, candidate)
@@ -369,9 +534,7 @@ func (f *fakeDNSClient) PatchZoneRecords(_ context.Context, req ocidns.PatchZone
 	}
 
 	f.records[zone] = records
-	return ocidns.PatchZoneRecordsResponse{
-		RecordCollection: ocidns.RecordCollection{Items: cloneOCIRecords(records)},
-	}, nil
+	return cloneOCIRecords(records)
 }
 
 func (f *fakeDNSClient) UpdateRRSet(_ context.Context, req ocidns.UpdateRRSetRequest) (ocidns.UpdateRRSetResponse, error) {
