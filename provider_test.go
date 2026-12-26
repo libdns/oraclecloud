@@ -2,8 +2,13 @@ package oraclecloud
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -437,6 +442,54 @@ func TestEnvironmentConfigurationProviderUsesOracleCLIVariables(t *testing.T) {
 	if got, err := configProvider.Region(); err != nil || got != "us-phoenix-1" {
 		t.Fatalf("Region() = %q, %v", got, err)
 	}
+}
+
+func TestAutoAuthUsesConfigFileWithRegionOverride(t *testing.T) {
+	provider := &Provider{ConfigFile: writeTestConfig(t, t.TempDir()), Region: "eu-frankfurt-1"}
+
+	client, err := provider.getClient()
+	if err != nil {
+		t.Fatalf("getClient() error = %v", err)
+	}
+	host := client.(sdkDNSClient).client.Host
+	if !strings.Contains(host, "eu-frankfurt-1") {
+		t.Fatalf("client host = %q, want the region override", host)
+	}
+}
+
+func TestGetClientRetriesAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	provider := &Provider{Auth: "config_file", ConfigFile: filepath.Join(dir, "config")}
+
+	if _, err := provider.getClient(); err == nil {
+		t.Fatal("getClient() succeeded without a config file")
+	}
+	writeTestConfig(t, dir)
+	if _, err := provider.getClient(); err != nil {
+		t.Fatalf("getClient() error = %v after the config file was created", err)
+	}
+}
+
+// writeTestConfig writes an OCI config file with a new key to dir.
+func writeTestConfig(t *testing.T, dir string) string {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+	keyPath := filepath.Join(dir, "key.pem")
+	block := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	config := "[DEFAULT]\nuser=ocid1.user.oc1..example\ntenancy=ocid1.tenancy.oc1..example\n" +
+		"fingerprint=12:34:56:78\nregion=us-phoenix-1\nkey_file=" + keyPath + "\n"
+	path := filepath.Join(dir, "config")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	return path
 }
 
 type fakeDNSClient struct {

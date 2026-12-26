@@ -70,9 +70,8 @@ type Provider struct {
 	// CompartmentID identifies the compartment to search when listing zones.
 	CompartmentID string `json:"compartment_id,omitempty"`
 
-	mu        sync.Mutex `json:"-"`
-	client    dnsAPI     `json:"-"`
-	clientErr error      `json:"-"`
+	mu     sync.Mutex `json:"-"`
+	client dnsAPI     `json:"-"`
 }
 
 // GetRecords lists all the records in the zone.
@@ -336,23 +335,23 @@ func (p *Provider) ListZones(ctx context.Context) ([]libdns.Zone, error) {
 	return zones, nil
 }
 
+// getClient returns the OCI client, and creates it on first use. It does not
+// remember a failure, so that a later call can succeed once the cause is fixed.
 func (p *Provider) getClient() (dnsAPI, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.client != nil || p.clientErr != nil {
-		return p.client, p.clientErr
+	if p.client != nil {
+		return p.client, nil
 	}
 
 	configProvider, err := p.configurationProvider()
 	if err != nil {
-		p.clientErr = err
 		return nil, err
 	}
 
 	client, err := ocidns.NewDnsClientWithConfigurationProvider(configProvider)
 	if err != nil {
-		p.clientErr = err
 		return nil, err
 	}
 	if region := strings.TrimSpace(p.Region); region != "" {
@@ -498,11 +497,12 @@ func (p *Provider) privateKeyPEM() (string, error) {
 	return "", nil
 }
 
+// hasInlineOrFileCredentials reports whether any API key field is set. Region is
+// not a credential: it can also override the region of any other auth mode.
 func (p *Provider) hasInlineOrFileCredentials() bool {
 	return strings.TrimSpace(p.TenancyOCID) != "" ||
 		strings.TrimSpace(p.UserOCID) != "" ||
 		strings.TrimSpace(p.Fingerprint) != "" ||
-		strings.TrimSpace(p.Region) != "" ||
 		strings.TrimSpace(p.PrivateKey) != "" ||
 		strings.TrimSpace(p.PrivateKeyPath) != ""
 }
