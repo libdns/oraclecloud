@@ -7,13 +7,12 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/libdns/oraclecloud/internal/txtrdata"
 	"github.com/libdns/libdns"
+	"github.com/libdns/oraclecloud/internal/txtrdata"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	ociauth "github.com/oracle/oci-go-sdk/v65/common/auth"
 	ocidns "github.com/oracle/oci-go-sdk/v65/dns"
@@ -45,35 +44,34 @@ type Provider struct {
 	Auth string `json:"auth,omitempty"`
 
 	// ConfigFile is the path to the OCI config file, usually ~/.oci/config.
-	ConfigFile    string `json:"config_file,omitempty"`
+	ConfigFile string `json:"config_file,omitempty"`
 	// ConfigProfile is the profile name within ConfigFile to use.
 	ConfigProfile string `json:"config_profile,omitempty"`
 
 	// PrivateKey is the PEM-encoded API signing key content.
-	PrivateKey           string `json:"private_key,omitempty"`
+	PrivateKey string `json:"private_key,omitempty"`
 	// PrivateKeyPath is the path to the PEM-encoded API signing key file.
-	PrivateKeyPath       string `json:"private_key_path,omitempty"`
+	PrivateKeyPath string `json:"private_key_path,omitempty"`
 	// PrivateKeyPassphrase is the passphrase for the API signing key, if any.
 	PrivateKeyPassphrase string `json:"private_key_passphrase,omitempty"`
 	// TenancyOCID is the OCID of the tenancy that owns the credentials.
-	TenancyOCID          string `json:"tenancy_ocid,omitempty"`
+	TenancyOCID string `json:"tenancy_ocid,omitempty"`
 	// UserOCID is the OCID of the OCI user for API key authentication.
-	UserOCID             string `json:"user_ocid,omitempty"`
+	UserOCID string `json:"user_ocid,omitempty"`
 	// Fingerprint is the fingerprint of the registered OCI API signing key.
-	Fingerprint          string `json:"fingerprint,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Region is the OCI region used for DNS API requests.
-	Region               string `json:"region,omitempty"`
+	Region string `json:"region,omitempty"`
 
 	// Scope selects the DNS zone scope: GLOBAL or PRIVATE.
-	Scope         string `json:"scope,omitempty"`
+	Scope string `json:"scope,omitempty"`
 	// ViewID identifies the private DNS view when operating on private zones by name.
-	ViewID        string `json:"view_id,omitempty"`
+	ViewID string `json:"view_id,omitempty"`
 	// CompartmentID identifies the compartment to search when listing zones.
 	CompartmentID string `json:"compartment_id,omitempty"`
 
-	mu        sync.Mutex `json:"-"`
-	client    dnsAPI     `json:"-"`
-	clientErr error      `json:"-"`
+	mu     sync.Mutex `json:"-"`
+	client dnsAPI     `json:"-"`
 }
 
 // GetRecords lists all the records in the zone.
@@ -88,7 +86,7 @@ func (p *Provider) GetRecords(ctx context.Context, zone string) ([]libdns.Record
 		return nil, err
 	}
 
-	records, err := p.getZoneRecords(ctx, client, ref.reference)
+	records, err := p.getZoneRecords(ctx, client, ref.reference, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +94,12 @@ func (p *Provider) GetRecords(ctx context.Context, zone string) ([]libdns.Record
 	return p.toLibdnsRecords(records, ref.name)
 }
 
-// AppendRecords adds records to the zone. It returns the records that were added.
+// AppendRecords adds records to the zone. It returns one record for each input
+// record, in the same order.
+//
+// OCI treats adding a record that already exists as a success, so such a record
+// is returned as well. It is safe to call at the same time as other calls that
+// add records with the same name and type.
 func (p *Provider) AppendRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	if len(records) == 0 {
 		return nil, nil
@@ -108,11 +111,6 @@ func (p *Provider) AppendRecords(ctx context.Context, zone string, records []lib
 	}
 
 	ref, err := p.resolveZone(ctx, client, zone)
-	if err != nil {
-		return nil, err
-	}
-
-	before, err := p.getZoneRecords(ctx, client, ref.reference)
 	if err != nil {
 		return nil, err
 	}
@@ -140,12 +138,35 @@ func (p *Provider) AppendRecords(ctx context.Context, zone string, records []lib
 		return nil, err
 	}
 
-	after, err := p.getZoneRecords(ctx, client, ref.reference)
-	if err != nil {
-		return nil, err
-	}
+	return p.storedRecords(ctx, client, ref, records), nil
+}
 
-	return diffAddedRecords(before, after, records, ref.name)
+// storedRecords returns one record for each requested record, in the same
+// order, as OCI stored it. It matches on the value, because other clients may
+// be adding records with the same name and type at the same time.
+//
+// The write has already succeeded when this is called. If a record can't be
+// read back, the requested record is returned in its place, so the caller can
+// still delete it later.
+func (p *Provider) storedRecords(ctx context.Context, client dnsAPI, ref zoneRef, requested []libdns.Record) []libdns.Record {
+	lookup := p.newRecordLookup(client, ref)
+	stored := make([]libdns.Record, 0, len(requested))
+	for _, record := range requested {
+		rr := record.RR()
+		result := typedRecord(rr)
+
+		existing, err := lookup.get(ctx, rr)
+		if err == nil {
+			for _, candidate := range existing {
+				if sameData(candidate.converted.RR(), rr) {
+					result = candidate.converted
+					break
+				}
+			}
+		}
+		stored = append(stored, result)
+	}
+	return stored
 }
 
 // SetRecords sets the records in the zone, either by updating existing records or creating new ones.
@@ -231,26 +252,25 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 		return nil, err
 	}
 
-	before, err := p.getZoneRecords(ctx, client, ref.reference)
+	matched, err := p.findRecords(ctx, client, ref, records)
 	if err != nil {
 		return nil, err
 	}
-
-	deleted, err := findDeletedRecords(before, records, ref.name)
-	if err != nil {
-		return nil, err
-	}
-	if len(deleted) == 0 {
+	if len(matched) == 0 {
 		return nil, nil
 	}
 
-	ops := make([]ocidns.RecordOperation, 0, len(records))
-	for _, record := range records {
-		op, err := deleteCriterionToOperation(record, ref.name)
-		if err != nil {
-			return nil, err
-		}
-		ops = append(ops, op)
+	deleted := make([]libdns.Record, 0, len(matched))
+	ops := make([]ocidns.RecordOperation, 0, len(matched))
+	for _, match := range matched {
+		deleted = append(deleted, match.converted)
+		ops = append(ops, ocidns.RecordOperation{
+			Domain:    match.original.Domain,
+			Rtype:     match.original.Rtype,
+			Rdata:     match.original.Rdata,
+			Ttl:       match.original.Ttl,
+			Operation: ocidns.RecordOperationOperationRemove,
+		})
 	}
 
 	req := ocidns.PatchZoneRecordsRequest{
@@ -315,23 +335,23 @@ func (p *Provider) ListZones(ctx context.Context) ([]libdns.Zone, error) {
 	return zones, nil
 }
 
+// getClient returns the OCI client, and creates it on first use. It does not
+// remember a failure, so that a later call can succeed once the cause is fixed.
 func (p *Provider) getClient() (dnsAPI, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.client != nil || p.clientErr != nil {
-		return p.client, p.clientErr
+	if p.client != nil {
+		return p.client, nil
 	}
 
 	configProvider, err := p.configurationProvider()
 	if err != nil {
-		p.clientErr = err
 		return nil, err
 	}
 
 	client, err := ocidns.NewDnsClientWithConfigurationProvider(configProvider)
 	if err != nil {
-		p.clientErr = err
 		return nil, err
 	}
 	if region := strings.TrimSpace(p.Region); region != "" {
@@ -477,11 +497,12 @@ func (p *Provider) privateKeyPEM() (string, error) {
 	return "", nil
 }
 
+// hasInlineOrFileCredentials reports whether any API key field is set. Region is
+// not a credential: it can also override the region of any other auth mode.
 func (p *Provider) hasInlineOrFileCredentials() bool {
 	return strings.TrimSpace(p.TenancyOCID) != "" ||
 		strings.TrimSpace(p.UserOCID) != "" ||
 		strings.TrimSpace(p.Fingerprint) != "" ||
-		strings.TrimSpace(p.Region) != "" ||
 		strings.TrimSpace(p.PrivateKey) != "" ||
 		strings.TrimSpace(p.PrivateKeyPath) != ""
 }
@@ -534,7 +555,88 @@ func (p *Provider) resolveZone(ctx context.Context, client dnsAPI, zone string) 
 	}, nil
 }
 
-func (p *Provider) getZoneRecords(ctx context.Context, client dnsAPI, zone string) ([]ocidns.Record, error) {
+// matchedRecord is a record as OCI returned it, with its libdns equivalent.
+type matchedRecord struct {
+	original  ocidns.Record
+	converted libdns.Record
+}
+
+// recordLookup reads the records at a name, and optionally of one type. It
+// reads each combination once.
+type recordLookup struct {
+	provider *Provider
+	client   dnsAPI
+	ref      zoneRef
+	cache    map[string][]matchedRecord
+}
+
+func (p *Provider) newRecordLookup(client dnsAPI, ref zoneRef) *recordLookup {
+	return &recordLookup{provider: p, client: client, ref: ref, cache: make(map[string][]matchedRecord)}
+}
+
+func (l *recordLookup) get(ctx context.Context, rr libdns.RR) ([]matchedRecord, error) {
+	domain := absoluteDomainForAPI(rr.Name, l.ref.name)
+	rtype := strings.ToUpper(rr.Type)
+	key := strings.ToLower(domain) + "\x00" + rtype
+	if found, ok := l.cache[key]; ok {
+		return found, nil
+	}
+
+	records, err := l.provider.getZoneRecords(ctx, l.client, l.ref.reference, domain, rtype)
+	if err != nil {
+		return nil, err
+	}
+	found := make([]matchedRecord, 0, len(records))
+	for _, record := range records {
+		converted, err := toLibdnsRecord(record, l.ref.name)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, matchedRecord{original: record, converted: converted})
+	}
+	l.cache[key] = found
+	return found, nil
+}
+
+// findRecords returns the records in the zone that match any of the criteria.
+// Each record is returned once.
+func (p *Provider) findRecords(ctx context.Context, client dnsAPI, ref zoneRef, criteria []libdns.Record) ([]matchedRecord, error) {
+	lookup := p.newRecordLookup(client, ref)
+	seen := make(map[string]struct{})
+	var matched []matchedRecord
+	for _, criterion := range criteria {
+		rr := criterion.RR()
+		if strings.TrimSpace(rr.Name) == "" {
+			return nil, fmt.Errorf("record name is required for delete operations")
+		}
+		candidates, err := lookup.get(ctx, rr)
+		if err != nil {
+			return nil, err
+		}
+		for _, candidate := range candidates {
+			if !matchesDeleteCriterion(candidate.converted.RR(), rr) {
+				continue
+			}
+			key := recordKey(candidate.original)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			matched = append(matched, candidate)
+		}
+	}
+	return matched, nil
+}
+
+func recordKey(record ocidns.Record) string {
+	return strings.ToLower(valueOrEmpty(record.Domain)) + "\x00" +
+		strings.ToUpper(valueOrEmpty(record.Rtype)) + "\x00" +
+		valueOrEmpty(record.Rdata)
+}
+
+// getZoneRecords reads the records in a zone. An empty domain or rtype matches
+// every name or type.
+func (p *Provider) getZoneRecords(ctx context.Context, client dnsAPI, zone, domain, rtype string) ([]ocidns.Record, error) {
 	var records []ocidns.Record
 	var page *string
 
@@ -543,6 +645,12 @@ func (p *Provider) getZoneRecords(ctx context.Context, client dnsAPI, zone strin
 			ZoneNameOrId: common.String(zone),
 			Limit:        common.Int64(100),
 			Page:         page,
+		}
+		if domain != "" {
+			req.Domain = common.String(domain)
+		}
+		if rtype != "" {
+			req.Rtype = common.String(rtype)
 		}
 		if err := p.applyGetRecordsOptions(&req); err != nil {
 			return nil, err
@@ -760,33 +868,6 @@ func recordToOperation(record libdns.Record, zone string, operation ocidns.Recor
 	}, nil
 }
 
-func deleteCriterionToOperation(record libdns.Record, zone string) (ocidns.RecordOperation, error) {
-	rr := record.RR()
-	if strings.TrimSpace(rr.Name) == "" {
-		return ocidns.RecordOperation{}, fmt.Errorf("record name is required for delete operations")
-	}
-
-	op := ocidns.RecordOperation{
-		Domain:    common.String(absoluteDomainForAPI(rr.Name, zone)),
-		Operation: ocidns.RecordOperationOperationRemove,
-	}
-	if rr.Type != "" {
-		op.Rtype = common.String(strings.ToUpper(rr.Type))
-	}
-	if rr.Data != "" {
-		rdata, err := recordRData(record)
-		if err != nil {
-			return ocidns.RecordOperation{}, err
-		}
-		op.Rdata = common.String(rdata)
-	}
-	if rr.TTL != 0 {
-		op.Ttl = common.Int(ttlSeconds(rr.TTL))
-	}
-
-	return op, nil
-}
-
 func toLibdnsRecord(record ocidns.Record, zone string) (libdns.Record, error) {
 	if record.Domain == nil || record.Rtype == nil || record.Ttl == nil {
 		return nil, fmt.Errorf("OCI record is missing one of domain, rtype, or ttl")
@@ -796,7 +877,8 @@ func toLibdnsRecord(record ocidns.Record, zone string) (libdns.Record, error) {
 	if recordType == "TXT" {
 		text, err := txtrdata.Parse(valueOrEmpty(record.Rdata))
 		if err != nil {
-			return nil, err
+			// One malformed record must not make the whole zone unusable.
+			text = valueOrEmpty(record.Rdata)
 		}
 		txt := libdns.TXT{
 			Name: libdns.RelativeName(*record.Domain, zone),
@@ -816,7 +898,11 @@ func toLibdnsRecord(record ocidns.Record, zone string) (libdns.Record, error) {
 		rr.Data = *record.Rdata
 	}
 
-	parsed, _ := rr.Parse()
+	parsed, err := rr.Parse()
+	if err != nil {
+		// Keep the original data. The value returned with an error is blank.
+		return rr, nil
+	}
 	providerData := providerDataFromOCIRecord(record)
 
 	switch value := parsed.(type) {
@@ -866,65 +952,6 @@ func groupRecordsByRRSet(records []libdns.Record) (map[string][]libdns.Record, e
 	return grouped, nil
 }
 
-func diffAddedRecords(before, after []ocidns.Record, requested []libdns.Record, zone string) ([]libdns.Record, error) {
-	requestedSets := make(map[string]struct{}, len(requested))
-	for _, record := range requested {
-		requestedSets[rrSetKey(record.RR())] = struct{}{}
-	}
-
-	beforeCounts := make(map[string]int)
-	for _, record := range before {
-		converted, err := toLibdnsRecord(record, zone)
-		if err != nil {
-			return nil, err
-		}
-		rr := converted.RR()
-		if _, ok := requestedSets[rrSetKey(rr)]; !ok {
-			continue
-		}
-		beforeCounts[canonicalRRKey(rr)]++
-	}
-
-	var added []libdns.Record
-	for _, record := range after {
-		converted, err := toLibdnsRecord(record, zone)
-		if err != nil {
-			return nil, err
-		}
-		rr := converted.RR()
-		if _, ok := requestedSets[rrSetKey(rr)]; !ok {
-			continue
-		}
-
-		key := canonicalRRKey(rr)
-		if beforeCounts[key] > 0 {
-			beforeCounts[key]--
-			continue
-		}
-		added = append(added, converted)
-	}
-
-	return added, nil
-}
-
-func findDeletedRecords(existing []ocidns.Record, criteria []libdns.Record, zone string) ([]libdns.Record, error) {
-	var deleted []libdns.Record
-	for _, record := range existing {
-		converted, err := toLibdnsRecord(record, zone)
-		if err != nil {
-			return nil, err
-		}
-
-		for _, criterion := range criteria {
-			if matchesDeleteCriterion(converted.RR(), criterion.RR()) {
-				deleted = append(deleted, converted)
-				break
-			}
-		}
-	}
-	return deleted, nil
-}
-
 func matchesDeleteCriterion(existing, criterion libdns.RR) bool {
 	if strings.TrimSpace(criterion.Name) == "" {
 		return false
@@ -938,21 +965,39 @@ func matchesDeleteCriterion(existing, criterion libdns.RR) bool {
 	if criterion.TTL != 0 && ttlSeconds(existing.TTL) != ttlSeconds(criterion.TTL) {
 		return false
 	}
-	if criterion.Data != "" && existing.Data != criterion.Data {
-		return false
+	return criterion.Data == "" || sameData(existing, criterion)
+}
+
+// typedRecord converts a record to the libdns struct for its type, if there is
+// one that can hold its data.
+func typedRecord(rr libdns.RR) libdns.Record {
+	rr.Type = strings.ToUpper(rr.Type)
+	parsed, err := rr.Parse()
+	if err != nil {
+		return rr
 	}
-	return true
+	return parsed
+}
+
+// sameData reports whether two records of one type hold the same data. OCI
+// normalises RDATA, so the text it returns can differ from the text it was sent.
+func sameData(a, b libdns.RR) bool {
+	return comparableData(a) == comparableData(b)
+}
+
+func comparableData(rr libdns.RR) string {
+	data := typedRecord(rr).RR().Data
+	switch strings.ToUpper(rr.Type) {
+	case "TXT":
+		return data
+	case "ALIAS", "CNAME", "DNAME", "MX", "NS", "PTR", "SRV":
+		data = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(data), "."))
+	}
+	return strings.Join(strings.Fields(data), " ")
 }
 
 func rrSetKey(rr libdns.RR) string {
 	return strings.ToLower(rr.Name) + "\x00" + strings.ToUpper(rr.Type)
-}
-
-func canonicalRRKey(rr libdns.RR) string {
-	return strings.ToLower(rr.Name) + "\x00" +
-		strconvInt(ttlSeconds(rr.TTL)) + "\x00" +
-		strings.ToUpper(rr.Type) + "\x00" +
-		rr.Data
 }
 
 func ttlSeconds(ttl time.Duration) int {
@@ -1029,10 +1074,6 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func strconvInt(value int) string {
-	return fmt.Sprintf("%d", value)
-}
-
 func isOCID(value string) bool {
 	return strings.HasPrefix(strings.TrimSpace(value), "ocid1.")
 }
@@ -1043,12 +1084,9 @@ func recordRData(record libdns.Record) (string, error) {
 		return "", fmt.Errorf("record data is required for %q %s", rr.Name, rr.Type)
 	}
 
+	// libdns passes TXT data as a plain value, without quotes or escapes.
 	if strings.EqualFold(rr.Type, "TXT") {
-		text := rr.Data
-		if normalized, err := txtrdata.Parse(rr.Data); err == nil {
-			text = normalized
-		}
-		return strconv.Quote(text), nil
+		return txtrdata.Format(rr.Data), nil
 	}
 
 	return rr.Data, nil

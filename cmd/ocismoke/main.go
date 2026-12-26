@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/libdns/libdns"
 	oraclecloud "github.com/libdns/oraclecloud"
 	"github.com/libdns/oraclecloud/internal/txtrdata"
-	"github.com/libdns/libdns"
 )
 
 func main() {
@@ -30,7 +30,7 @@ func run() error {
 		value          = flag.String("value", "", "TXT value to write; defaults to a generated smoke-test value")
 		ttl            = flag.Duration("ttl", 30*time.Second, "TXT record TTL")
 		timeout        = flag.Duration("timeout", 2*time.Minute, "Overall timeout for the smoke test")
-		auth           = flag.String("auth", "auto", "Provider auth mode: auto, config_file, environment, api_key")
+		auth           = flag.String("auth", "auto", "Provider auth mode: auto, config_file, environment, api_key, instance_principal")
 		configFile     = flag.String("config-file", "", "OCI config file path")
 		configProfile  = flag.String("config-profile", "", "OCI config profile name")
 		privateKeyPath = flag.String("private-key-path", "", "Path to OCI private key PEM")
@@ -58,12 +58,15 @@ func run() error {
 		txtValue = "libdns-oraclecloud smoke test " + suffix
 	}
 
-	privateKey := strings.TrimSpace(os.Getenv("OCI_CLI_KEY_CONTENT"))
+	// The provider reads the OCI_CLI_* variables itself. Pass the key on only when
+	// the other API key fields came from flags, so that the two can be combined.
+	// The passphrase is always passed on, because the provider doesn't apply
+	// OCI_CLI_PASSPHRASE to a key named in a config file.
 	privateKeyPassphrase := strings.TrimSpace(os.Getenv("OCI_CLI_PASSPHRASE"))
-	if strings.EqualFold(strings.TrimSpace(*auth), "api_key") && strings.TrimSpace(*privateKeyPath) == "" && privateKey == "" {
-		return fmt.Errorf("api_key auth requires -private-key-path or OCI_CLI_KEY_CONTENT")
+	var privateKey string
+	if *privateKeyPath == "" && (*tenancyOCID != "" || *userOCID != "" || *fingerprint != "") {
+		privateKey = strings.TrimSpace(os.Getenv("OCI_CLI_KEY_CONTENT"))
 	}
-
 	provider := &oraclecloud.Provider{
 		Auth:                 strings.TrimSpace(*auth),
 		ConfigFile:           strings.TrimSpace(*configFile),

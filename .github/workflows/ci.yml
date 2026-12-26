@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         go-version:
-          - '1.25'
+          - '1.26'
           - stable
 
     steps:
@@ -39,8 +39,14 @@ jobs:
           go mod tidy
           git diff --exit-code -- go.mod go.sum
 
+      - name: Check formatting
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+
+      - name: Run go vet
+        run: go vet ./...
+
       - name: Build package
         run: go build ./...
 
       - name: Run tests
-        run: go test ./...
+        run: go test -race ./...
