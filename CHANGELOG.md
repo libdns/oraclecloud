@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.2.0](https://github.com/libdns/oraclecloud/compare/v1.1.2...v1.2.0) (2026-12-26)
+
+
+### Features
+
+* update the OCI SDK and fix concurrent ACME challenges and TXT encoding ([9aaddc0](https://github.com/libdns/oraclecloud/commit/9aaddc03aacd80197070c1a4c8e1ca21ab815532))
+* upgrade the OCI SDK to v65.134.1 and require Go 1.26 ([0807588](https://github.com/libdns/oraclecloud/commit/080758804c75f97e3aa3cc4babb6fa677c6e14a8))
+
+
+### Bug Fixes
+
+* encode and decode TXT data as DNS character strings ([a5a53de](https://github.com/libdns/oraclecloud/commit/a5a53de3bf1da817647df0fda0bb26d4ba30e37a))
+* keep the data of records that libdns can't parse ([868c813](https://github.com/libdns/oraclecloud/commit/868c8138813fed25e219441ac6ce5833e0e61ba5))
+* let auth recover from failures and accept a region override ([dd2a965](https://github.com/libdns/oraclecloud/commit/dd2a965298bc2b8dfe9ea18fa41f1aaa66c321d0))
+* return only the caller's own records from AppendRecords ([32812d9](https://github.com/libdns/oraclecloud/commit/32812d9edeee49caad0f310999ff38be80aea07e))
+
 ## [1.1.2](https://github.com/libdns/oraclecloud/compare/v1.1.1...v1.1.2) (2026-03-23)
 
 
