@@ -1,0 +1,31 @@
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      go-modules:
+        patterns:
+          - "*"
+    commit-message:
+      # Gives "fix(deps): ...", so that Release Please proposes a patch release.
+      # It ignores "deps:" and "chore(deps):" for Go modules.
+      prefix: fix
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      # release-please-action isn't in the group, because CI on a pull request
+      # doesn't run it.
+      actions:
+        patterns:
+          - "actions/*"
+    commit-message:
+      # Gives "ci(deps): ...", which doesn't lead to a release.
+      prefix: ci
+      include: scope
